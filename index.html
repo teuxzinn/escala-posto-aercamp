@@ -160,11 +160,20 @@ button{border:0;border-radius:10px;padding:12px 17px;background:var(--navy);colo
 .actions{display:flex;gap:10px;flex-wrap:wrap}.section-title{margin:0 0 10px}.divider{border:0;border-top:1px solid var(--line);margin:18px 0}
 footer{text-align:center;color:var(--muted);font-size:12px;padding:0 15px 25px}
 @media(max-width:650px){.grid,.two{grid-template-columns:1fr}.calendar{gap:4px}.day{min-height:61px;padding:5px 1px}.day .label{font-size:9px}.card{padding:15px}.day .num{font-size:11px}}
+
+.daily-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:15px}.daily-card{border:1px solid var(--line);border-radius:12px;padding:13px;background:#fff;min-height:105px}.daily-card h3{font-size:14px;margin:0 0 8px}.daily-card ul{margin:0;padding-left:18px;font-size:13px;line-height:1.6}.daily-card .empty{font-size:12px;color:var(--muted)}.td-panel{margin-top:14px;padding:14px;border:1px solid #c5d8fa;background:var(--bluep);border-radius:12px}.td-panel h3{margin:0 0 8px}.td-item{padding:9px 0;border-top:1px solid #c5d8fa;font-size:13px}.employee-management-item{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid var(--line);padding:10px;border-radius:10px;margin-top:8px}.employee-management-item small{display:block;color:var(--muted)}.employee-management-item .actions button{padding:8px 10px;font-size:12px}
+@media(max-width:650px){.daily-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.employee-management-item{align-items:flex-start;flex-direction:column}}
 </style>
 </head>
 <body>
 <header><div class="wrap"><small>Portal de consulta</small><h1>Escala de Trabalho – Posto Aercamp</h1><p>Consulte sua escala mensal por funcionário.</p></div></header>
 <main>
+<section class="card" id="dailyPanel">
+  <div class="headrow"><div><h2>Painel de hoje</h2><div class="muted" id="todayLabel"></div></div><button class="alt" id="refreshDaily" type="button">Atualizar</button></div>
+  <div class="daily-grid" id="dailyCards"><div class="status">Carregando painel diário…</div></div>
+  <div id="tdPanel" class="td-panel hidden"><h3>Situações especiais (TD)</h3><div id="tdList"></div></div>
+  <div id="dailyStatus" class="status" role="status"></div>
+</section>
 <section class="card">
   <div class="grid">
     <div><label for="month">Mês</label><select id="month"><option value="">Carregando meses...</option></select></div>
@@ -189,13 +198,25 @@ footer{text-align:center;color:var(--muted);font-size:12px;padding:0 15px 25px}
     <div class="adminline"><b>Painel administrativo</b><button class="alt" id="logout" type="button">Sair</button></div>
     <div class="note">Importe uma planilha (.xlsx/.xls/.csv) ou uma foto da escala. A planilha deve ter uma linha por funcionário: primeira coluna com o nome e as colunas seguintes com os dias do mês (1, 2, 3...). A leitura de fotos usa o modelo de linhas e colunas do Posto Aercamp. O mês do cabeçalho é conferido com o mês selecionado. Confira todas as marcações antes de salvar ou publicar.</div>
     <div class="adminform" style="margin-top:15px">
+      <hr class="divider">
+      <h3 class="section-title">Gerenciar funcionários</h3>
+      <div class="two">
+        <div><label for="empName">Nome completo</label><input id="empName" type="text" placeholder="Nome do funcionário"></div>
+        <div><label for="empEntry">Horário de entrada</label><input id="empEntry" type="time"></div>
+        <div><label for="empExit">Horário de saída</label><input id="empExit" type="time"></div>
+        <div><label for="empShiftPreview">Turno identificado</label><input id="empShiftPreview" readonly placeholder="Informe a entrada"></div>
+      </div>
+      <input id="empId" type="hidden">
+      <div class="actions"><button type="button" id="saveEmployee">Adicionar funcionário</button><button type="button" class="alt" id="cancelEmployeeEdit">Limpar</button></div>
+      <div id="employeeManagementList"></div>
+      <hr class="divider">
       <div class="two">
         <div><label for="newMonth">Mês da escala</label><input type="month" id="newMonth"></div>
         <div><label for="scheduleFile">Enviar foto ou planilha</label><input type="file" id="scheduleFile" accept="image/*,.xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"></div>
       </div>
       <div class="adminline"><button type="button" class="alt" id="processFile">Ler arquivo e preencher escalas</button><span class="muted" id="fileName">Nenhum arquivo selecionado.</span></div>
       <div id="importStatus" class="status hidden" role="status"></div>
-      <div id="imagePreview" class="hidden"><label for="ocrText">Texto reconhecido na foto (referência para conferência)</label><textarea id="ocrText" readonly></textarea></div>
+      <div id="imagePreview" class="hidden"><label for="ocrText">Texto reconhecido na foto (referência; não preenche automaticamente as células)</label><textarea id="ocrText" readonly></textarea></div>
       <div><label for="note">Observações gerais</label><textarea id="note" placeholder="Ex.: feriado, regras de fim de semana..."></textarea></div>
       <div class="adminline"><b>Marcações por funcionário</b><span class="muted" id="daysHint"></span></div>
       <div id="employeeEditors"></div>
@@ -216,435 +237,39 @@ const SUPABASE_URL='https://dvuxpakorsmgsqmnwaxt.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_Bknkl9wtdGkOZyr12gmKrw_RMnKjE_1';
 const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
 const $=id=>document.getElementById(id);
-let employees=[],adminUser=null;
+let employees=[],adminUser=null,editingEmployeeId=null;
 const months=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
-const allowedCodes=['TRABALHO','FOLGA','FOLGA*','TRABALHO*','TD','SEM REGISTRO'];
-
+const allowedCodes=['TRABALHO','TRABALHO*','FOLGA','FOLGA*','FT','TD','SEM REGISTRO'];
 function showStatus(id,msg,type=''){const el=$(id);el.textContent=msg;el.className='status'+(type?' '+type:'');el.classList.remove('hidden')}
 function hideStatus(id){$(id).classList.add('hidden')}
-function monthDays(year,month){return new Date(year,month,0).getDate()}
-function selectedMonthParts(){const v=$('newMonth').value;if(!v)return null;const [y,m]=v.split('-').map(Number);return {year:y,month:m,days:monthDays(y,m)}}
-function labelFor(code){
-  if(code==='FOLGA')return ['FOLGA','off'];
-  if(code==='FOLGA*')return ['FOLGA*','special'];
-  if(code==='TD')return ['TD','td'];
-  if(code==='TRABALHO*')return ['TRAB.*','special'];
-  if(code==='TRABALHO')return ['TRAB.','work'];
-  return ['—','blank'];
-}
+function monthDays(y,m){return new Date(y,m,0).getDate()}
+function selectedMonthParts(){const v=$('newMonth').value;if(!v)return null;const [year,month]=v.split('-').map(Number);return {year,month,days:monthDays(year,month)}}
+function labelFor(c){return ({'FOLGA':['FOLGA','off'],'FOLGA*':['FOLGA*','special'],'TD':['TD','td'],'FT':['FT','work'],'TRABALHO*':['TRAB.*','special'],'TRABALHO':['TRAB.','work']})[c]||['—','blank']}
 function normalizeName(v){return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim()}
-function normalizeCode(v){
-  const x=String(v??'').trim().toUpperCase().replace(/\s+/g,'');
-  if(!x)return 'SEM REGISTRO';
-  if(['F','FOLGA','OFF'].includes(x))return 'FOLGA';
-  if(['F*','FOLGA*'].includes(x))return 'FOLGA*';
-  if(x==='TD')return 'TD';
-  if(['T*','TRABALHO*','TRAB*'].includes(x))return 'TRABALHO*';
-  if(['T','TRAB','TRAB.','TRABALHO','1','X','P'].includes(x))return 'TRABALHO';
-  return null;
-}
-function setBusy(button,busy,label){button.disabled=busy;if(busy)button.dataset.oldText=button.textContent;button.textContent=busy?label:(button.dataset.oldText||button.textContent)}
-
-async function loadMonths(){
-  const {data,error}=await sb.from('monthly_schedules').select('id,year,month,status,note').eq('status','published').order('year',{ascending:false}).order('month',{ascending:false});
-  if(error){showStatus('publicStatus','Não foi possível carregar as escalas: '+error.message,'err');return}
-  const sel=$('month');sel.replaceChildren(new Option('Selecione o mês',''));
-  (data||[]).forEach(s=>sel.add(new Option(`${months[s.month-1]} de ${s.year}`,s.id)));
-  showStatus('publicStatus',data?.length?'Escalas publicadas disponíveis para consulta.':'Ainda não há escalas publicadas.');
-}
-async function loadEmployees(){
-  const {data,error}=await sb.from('employees').select('id,name,shift').eq('active',true).order('name');
-  if(error){showStatus('publicStatus','Erro ao carregar funcionários: '+error.message,'err');return}
-  employees=data||[];const sel=$('employee');sel.replaceChildren(new Option('Selecione o funcionário',''));
-  employees.forEach(e=>sel.add(new Option(e.name,e.id)));
-}
-async function renderCalendar(){
-  const sid=$('month').value;
-  const eid=$('employee').value;
-
-  if(!sid||!eid){
-    showStatus('publicStatus','Selecione o mês e o funcionário.','err');
-    return;
-  }
-
-  const [{data:s,error:se},{data:days,error:de}]=await Promise.all([
-    sb.from('monthly_schedules')
-      .select('id,year,month,note')
-      .eq('id',sid)
-      .single(),
-
-    sb.from('schedule_days')
-      .select('day,code')
-      .eq('schedule_id',sid)
-      .eq('employee_id',eid)
-      .order('day')
-  ]);
-
-  if(se||de){
-    showStatus(
-      'publicStatus',
-      'Não foi possível carregar a escala: '+(se?.message||de?.message),
-      'err'
-    );
-    return;
-  }
-
-  const emp=employees.find(x=>String(x.id)===String(eid));
-
-  if(!emp){
-    showStatus('publicStatus','Funcionário não encontrado.','err');
-    return;
-  }
-
-  const count=monthDays(s.year,s.month);
-  const first=new Date(s.year,s.month-1,1).getDay();
-
-  const map=new Map(
-    (days||[]).map(d=>[Number(d.day),d.code])
-  );
-
-  const result=$('result');
-  result.replaceChildren();
-
-  /* CABEÇALHO */
-  const head=document.createElement('div');
-  head.className='headrow';
-
-  const title=document.createElement('div');
-
-  const h=document.createElement('h2');
-  h.textContent=emp.name;
-
-  const sub=document.createElement('div');
-  sub.className='muted';
-  sub.textContent=
-    `${months[s.month-1]} de ${s.year} · ${emp.shift||'Turno não informado'}`;
-
-  title.append(h,sub);
-
-  const badge=document.createElement('span');
-  badge.className='pill';
-  badge.textContent='Escala individual';
-
-  head.append(title,badge);
-  result.append(head);
-
-  /* LEGENDA */
-  const legend=document.createElement('div');
-  legend.className='legend';
-
-  const legendItems=[
-    ['TRAB.','work'],
-    ['FOLGA','off'],
-    ['TRAB.* / FOLGA*','special'],
-    ['TD · Turno diferenciado','td']
-  ];
-
-  legendItems.forEach(([textValue,className])=>{
-    const p=document.createElement('span');
-    p.className='pill '+className;
-    p.textContent=textValue;
-    legend.append(p);
-  });
-
-  result.append(legend);
-
-  /* GRADE DO CALENDÁRIO */
-  const cal=document.createElement('div');
-  cal.className='calendar';
-  cal.setAttribute('role','grid');
-  cal.setAttribute(
-    'aria-label',
-    `Escala de ${emp.name}, ${months[s.month-1]} de ${s.year}`
-  );
-
-  const weekdays=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
-
-  weekdays.forEach(day=>{
-    const cell=document.createElement('div');
-    cell.className='weekday';
-    cell.textContent=day;
-    cell.setAttribute('role','columnheader');
-    cal.append(cell);
-  });
-
-  /* ESPAÇOS ANTES DO PRIMEIRO DIA */
-  for(let i=0;i<first;i++){
-    const empty=document.createElement('div');
-    empty.setAttribute('aria-hidden','true');
-    cal.append(empty);
-  }
-
-  /* DIAS DO MÊS */
-  for(let d=1;d<=count;d++){
-    const code=map.get(d)||'';
-    const [label,className]=labelFor(code);
-
-    const cell=document.createElement('div');
-    cell.className='day '+className;
-    cell.setAttribute('role','gridcell');
-
-    const number=document.createElement('div');
-    number.className='num';
-    number.textContent=d;
-
-    const status=document.createElement('div');
-    status.className='label';
-    status.textContent=label;
-
-    cell.setAttribute(
-      'aria-label',
-      `Dia ${d}: ${code||'Sem registro'}`
-    );
-
-    cell.append(number,status);
-    cal.append(cell);
-  }
-
-  result.append(cal);
-
-  /* OBSERVAÇÕES */
-  if(s.note){
-    const n=document.createElement('div');
-    n.className='note';
-    n.textContent=s.note;
-    result.append(n);
-  }
-
-  result.classList.remove('hidden');
-
-  showStatus('publicStatus','Escala carregada.','ok');
-}
-async function checkAdmin(){
-  const {data:{user},error:authError}=await sb.auth.getUser();
-  if(authError){$('admin').classList.add('hidden');return}
-  if(!user){$('admin').classList.add('hidden');return}
-  const {data,error}=await sb.from('admin_users').select('user_id').eq('user_id',user.id).maybeSingle();
-  if(error||!data){await sb.auth.signOut();showStatus('loginStatus','Esta conta não possui permissão administrativa.','err');return}
-  adminUser=user;$('admin').classList.remove('hidden');$('login').classList.add('hidden');await buildEditors();
-}
-async function buildEditors(){
-  const {data,error}=await sb.from('employees').select('id,name,shift').eq('active',true).order('name');
-  if(error){showStatus('adminStatus','Erro ao carregar funcionários: '+error.message,'err');return}
-  employees=data||employees;const root=$('employeeEditors');root.replaceChildren();
-  const parts=selectedMonthParts();$('daysHint').textContent=parts?`${parts.days} dias no mês selecionado`:'Selecione o mês para ver a quantidade de dias.';
-  employees.forEach(e=>{
-    const box=document.createElement('div');box.className='employee-box';
-    const h=document.createElement('h3');h.textContent=e.name+(e.shift?' · '+e.shift:'');
-    const lab=document.createElement('label');lab.textContent='Códigos dos dias, na ordem do mês (separados por vírgula)';
-    const ta=document.createElement('textarea');ta.dataset.employee=e.id;ta.placeholder='TRABALHO, FOLGA, TRABALHO*, TD...';
-    const help=document.createElement('div');help.className='help';help.textContent='Informe exatamente um código por dia. Para dia sem registro, use SEM REGISTRO.';
-    box.append(h,lab,ta,help);root.append(box);
-  });
-}
-async function loadExistingIntoEditors(){
-  const p=selectedMonthParts();if(!p){showStatus('adminStatus','Escolha o mês primeiro.','err');return}
-  const {data:s,error}=await sb.from('monthly_schedules').select('id,note,status').eq('year',p.year).eq('month',p.month).maybeSingle();
-  if(error){showStatus('adminStatus','Erro ao verificar escala existente: '+error.message,'err');return}
-  if(!s){showStatus('adminStatus','Não existe escala salva para este mês.','');return}
-  const {data:rows,error:de}=await sb.from('schedule_days').select('employee_id,day,code').eq('schedule_id',s.id);
-  if(de){showStatus('adminStatus','Erro ao carregar marcações: '+de.message,'err');return}
-  $('note').value=s.note||'';
-  document.querySelectorAll('[data-employee]').forEach(ta=>{
-    const byDay=new Map((rows||[]).filter(r=>String(r.employee_id)===String(ta.dataset.employee)).map(r=>[Number(r.day),r.code]));
-    ta.value=Array.from({length:p.days},(_,i)=>byDay.get(i+1)||'SEM REGISTRO').join(', ');
-  });
-  showStatus('adminStatus',`Escala existente carregada (${s.status==='published'?'publicada':'rascunho'}). Confira antes de salvar.`,'ok');
-}
-function fillEmployee(name,codes){
-  const normalized=normalizeName(name);
-  const matches=employees.filter(e=>normalizeName(e.name)===normalized);
-  if(matches.length!==1)return false;
-  const ta=document.querySelector(`[data-employee="${CSS.escape(String(matches[0].id))}"]`);
-  if(!ta)return false;ta.value=codes.join(', ');return true;
-}
-function daysInSelectedMonth(){return selectedMonthParts()?.days||0}
-async function importSpreadsheet(file){
-  const buf=await file.arrayBuffer(),wb=XLSX.read(buf,{type:'array'}),ws=wb.Sheets[wb.SheetNames[0]];
-  const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:''}),count=daysInSelectedMonth();
-  let loaded=0;const issues=[];
-  for(const row of rows){
-    if(!row.length)continue;
-    const name=String(row[0]||'').trim();if(!name)continue;
-    const employee=employees.find(e=>normalizeName(e.name)===normalizeName(name));
-    if(!employee)continue;
-    const vals=row.slice(1,count+1);
-    if(vals.length!==count){issues.push(`${employee.name}: encontrados ${vals.length} valores; esperados ${count}.`);continue}
-    const codes=vals.map(normalizeCode);
-    if(codes.some(x=>!x)){issues.push(`${employee.name}: há uma marcação não reconhecida. Revise a linha na planilha.`);continue}
-    if(fillEmployee(name,codes))loaded++;
-  }
-  if(!loaded)issues.unshift('Nenhum nome da planilha correspondeu exatamente a um funcionário ativo.');
-  return {loaded,issues};
-}
-async function importImage(file){
-  showStatus('importStatus','Lendo o cabeçalho, identificando as linhas e analisando as células…');
-  const result=await Tesseract.recognize(file,'por+eng',{logger:m=>{if(m.status==='recognizing text')$('importStatus').textContent=`Reconhecendo texto: ${Math.round((m.progress||0)*100)}%`}});
-  const bitmap=await createImageBitmap(file);
-  const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
-  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0);
-  const W=canvas.width,H=canvas.height;
-  const parts=selectedMonthParts();if(!parts)throw new Error('Selecione o mês antes de importar a imagem.');
-  const count=parts.days;
-  const monthNames=['janeiro','fevereiro','marco','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
-  const normalizeText=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-  const recognizedText=normalizeText(result.data.text||'');
-  const monthInImage=monthNames.findIndex(m=>recognizedText.includes(m));
-  if(monthInImage>=0&&monthInImage+1!==parts.month){
-    throw new Error(`A imagem parece ser de ${months[monthInImage]}, mas o mês selecionado no site é ${months[parts.month-1]}. Selecione o mês correspondente ou envie a imagem correta. Nenhum campo foi preenchido.`);
-  }
-  const center=w=>({x:(w.bbox.x0+w.bbox.x1)/2,y:(w.bbox.y0+w.bbox.y1)/2});
-  const words=(result.data.words||[]).filter(w=>w.text&&w.bbox&&Number(w.confidence??0)>=8).map(w=>({...w,c:center(w)}));
-  const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
-  const xStart=W*0.2285,xEnd=W*0.9790,cellW=(xEnd-xStart)/count;
-  if(cellW<8)throw new Error('A imagem está muito estreita para separar as colunas. Envie a escala em resolução maior.');
-
-  // Perfis geométricos dos dois formatos já utilizados no Posto Aercamp.
-  // A associação das linhas não depende de o OCR conseguir ler os nomes.
-  const isNovember=parts.month===11;
-  const rowFractions=isNovember
-    ?[0.365,0.450,0.564,0.643,0.770,0.847]
-    :[0.344,0.455,0.589,0.696,0.806,0.915];
-  const rowCenters=rowFractions.map(v=>v*H);
-  const expectedRows=[
-    {canonical:'JOSE GERALDO',aliases:['JOSE GERALDO']},
-    {canonical:'JURACI A P DA SILVA',aliases:['JURACI A P DA SILVA','JURACI AP DA SILVA','JURACI DA SILVA']},
-    {canonical:'EZIQUIEL FERREIRA',aliases:['EZIQUIEL FERREIRA']},
-    {canonical:'MAYCON ABELARDO',aliases:['MAYCON ABELARDO']},
-    {canonical:'CARLOS ROBERTO',aliases:['CARLOS ROBERTO']},
-    {canonical:'MATEUS SOUZA',aliases:['MATEUS SOUZA']}
-  ];
-  function findEmployeeByAliases(aliases){
-    const keys=aliases.map(norm);
-    return employees.find(e=>keys.includes(norm(e.name)))||null;
-  }
-  const rowAssignments=[];
-  expectedRows.forEach((row,i)=>{
-    const employee=findEmployeeByAliases(row.aliases);
-    if(employee)rowAssignments.push({employee,y:rowCenters[i],rowIndex:i+1,source:'posição fixa da linha'});
-  });
-  const missing=expectedRows.filter(row=>!findEmployeeByAliases(row.aliases)).map(row=>row.canonical);
-  if(!rowAssignments.length)throw new Error('Não encontrei os funcionários esperados no cadastro ativo do Supabase. Confira os nomes e o status dos funcionários.');
-
-  // Detecta asteriscos no cabeçalho, mesmo quando o OCR separa o símbolo do número.
-  const holidayDays=new Set();
-  words.forEach(w=>{
-    if(w.c.y<H*0.16||w.c.y>H*0.31)return;
-    const raw=String(w.text||'').replace(/\s/g,'').replace(/[’']/g,'');
-    const match=raw.match(/(\d{1,2})\*/);
-    if(match){const d=Number(match[1]);if(d>=1&&d<=count)holidayDays.add(d);return}
-    if(raw==='*'){
-      const d=Math.floor((w.c.x-xStart)/cellW)+1;
-      if(d>=1&&d<=count)holidayDays.add(d);
-    }
-  });
-
-  const pixel=(x,y)=>{
-    const xx=Math.max(0,Math.min(W-1,Math.round(x))),yy=Math.max(0,Math.min(H-1,Math.round(y)));
-    return ctx.getImageData(xx,yy,1,1).data;
-  };
-  const yellowAt=(x,y)=>{const p=pixel(x,y);return p[0]>165&&p[1]>140&&p[2]<135&&(p[0]-p[2])>65};
-  const yellowRatio=(x,y)=>{
-    const offsets=[[-.27,0],[-.15,0],[0,0],[.15,0],[.27,0],[-.2,-.22],[.2,-.22],[-.2,.22],[.2,.22]];
-    return offsets.filter(([dx,dy])=>yellowAt(x+dx*cellW,y+dy*H*.022)).length/offsets.length;
-  };
-  const issues=[],loadedNames=[];
-  for(const row of rowAssignments){
-    const codes=[];
-    for(let d=1;d<=count;d++){
-      const x=xStart+(d-.5)*cellW,y=row.y;
-      const isOff=yellowRatio(x,y)>=0.30;
-      const holiday=holidayDays.has(d);
-      const cellWords=words.filter(w=>Math.abs(w.c.x-x)<cellW*.43&&Math.abs(w.c.y-y)<H*.035);
-      const hasNumber=cellWords.some(w=>/^\d{1,2}\*?$/.test(String(w.text||'').replace(/\s/g,'')));
-      const hasAnyMark=cellWords.some(w=>/^(F|F\*|TD|X|T|\d{1,2}\*?)$/i.test(String(w.text||'').replace(/\s/g,'')));
-      if(isOff)codes.push(holiday?'FOLGA*':'FOLGA');
-      else if(hasNumber||hasAnyMark)codes.push(holiday?'TRABALHO*':'TRABALHO');
-      else if(!isNovember)codes.push(holiday?'TRABALHO*':'TRABALHO');
-      else codes.push('SEM REGISTRO');
-    }
-    const ta=document.querySelector(`[data-employee="${CSS.escape(String(row.employee.id))}"]`);
-    if(ta){ta.value=codes.join(', ');loadedNames.push(row.employee.name)}
-    else issues.push(`${row.employee.name}: campo de edição não encontrado.`);
-  }
-  if(missing.length)issues.push('Não foi possível associar ao cadastro ativo: '+missing.join(', ')+'. Essas linhas ficaram sem preencher. Confira o cadastro employees no Supabase; não serão atribuídas a outro funcionário.');
-  if(!holidayDays.size)issues.push('Nenhum asterisco foi reconhecido no cabeçalho. Confira os feriados manualmente antes de salvar.');
-  if(loadedNames.length!==expectedRows.length)issues.push(`Foram associados ${loadedNames.length} de ${expectedRows.length} funcionários previstos no modelo.`);
-  if(isNovember)issues.push('A escala de novembro possui células vazias em alguns períodos; elas foram marcadas como SEM REGISTRO quando não havia marcação identificável.');
-  $('ocrText').value=(result.data.text||'')+'\n\nAssociação por posição das linhas:\n'+rowAssignments.map(r=>`Linha ${r.rowIndex}: ${r.employee.name} — ${Math.round(r.y/H*1000)/10}% da altura`).join('\n')+'\n\nFeriados identificados: '+([...holidayDays].sort((a,b)=>a-b).join(', ')||'nenhum');
-  $('imagePreview').classList.remove('hidden');
-  return {loaded:loadedNames.length,issues,raw:result.data.text||''};
-}
-async function processSelectedFile(){
-  const file=$('scheduleFile').files[0];if(!file){showStatus('importStatus','Selecione uma foto ou planilha primeiro.','err');return}
-  if(!daysInSelectedMonth()){showStatus('importStatus','Selecione o mês da escala.','err');return}
-  setBusy($('processFile'),true,'Processando…');
-  try{
-    let r;
-    if(/\.(xlsx|xls|csv)$/i.test(file.name))r=await importSpreadsheet(file);
-    else if(file.type.startsWith('image/'))r=await importImage(file);
-    else throw new Error('Formato não suportado. Envie XLSX, XLS, CSV ou imagem.');
-    let msg=`Leitura concluída: ${r.loaded} funcionário(s) preenchido(s).`;
-    if(r.issues.length)msg+='\n'+r.issues.join('\n');
-    showStatus('importStatus',msg,r.loaded?'ok':'warn');
-    if(r.raw){$('ocrText').value=r.raw;$('imagePreview').classList.remove('hidden')}
-  }catch(e){showStatus('importStatus','Não foi possível ler o arquivo: '+e.message,'err')}
-  finally{setBusy($('processFile'),false)}
-}
-async function saveSchedule(publish){
-  const p=selectedMonthParts();if(!p){showStatus('adminStatus','Escolha o mês.','err');return}
-  if(!employees.length){showStatus('adminStatus','Não há funcionários ativos para salvar.','err');return}
-  const parsed=[];
-  for(const ta of document.querySelectorAll('[data-employee]')){
-    const arr=ta.value.split(',').map(x=>x.trim().toUpperCase());
-    if(arr.length!==p.days){showStatus('adminStatus',`Cada funcionário precisa ter exatamente ${p.days} códigos. Verifique ${employees.find(e=>String(e.id)===String(ta.dataset.employee))?.name||'o funcionário'}.`,'err');return}
-    if(arr.some(x=>!allowedCodes.includes(x))){showStatus('adminStatus','Código inválido. Use TRABALHO, FOLGA, FOLGA*, TRABALHO*, TD ou SEM REGISTRO.','err');return}
-    parsed.push({employee_id:ta.dataset.employee,days:arr});
-  }
-  const {data:existing,error:lookupError}=await sb.from('monthly_schedules').select('id,status').eq('year',p.year).eq('month',p.month).maybeSingle();
-  if(lookupError){showStatus('adminStatus','Não foi possível verificar a escala existente: '+lookupError.message,'err');return}
-  if(existing?.status==='published'){
-    const action=publish?'substituir a escala publicada':'alterar a escala publicada e voltar para rascunho';
-    if(!confirm(`Já existe uma escala publicada para ${months[p.month-1]} de ${p.year}. Deseja ${action}?`))return;
-  }else if(existing&&!confirm(`Já existe um registro para ${months[p.month-1]} de ${p.year}. Deseja atualizar esse registro?`))return;
-  const btn=publish?$('publish'):$('saveDraft');setBusy(btn,true,'Salvando…');
-  try{
-    const payload={year:p.year,month:p.month,status:'draft',note:$('note').value.trim()};
-    const {data:s,error}=await sb.from('monthly_schedules').upsert(payload,{onConflict:'year,month'}).select('id').single();
-    if(error)throw error;
-    const del=await sb.from('schedule_days').delete().eq('schedule_id',s.id);
-    if(del.error)throw del.error;
-    const rows=[];parsed.forEach(item=>item.days.forEach((code,i)=>{if(code!=='SEM REGISTRO')rows.push({schedule_id:s.id,employee_id:item.employee_id,day:i+1,code})}));
-    if(rows.length){const ins=await sb.from('schedule_days').insert(rows);if(ins.error)throw ins.error}
-    if(publish){const pub=await sb.from('monthly_schedules').update({status:'published'}).eq('id',s.id);if(pub.error)throw pub.error}
-    showStatus('adminStatus',publish?'Escala publicada e disponível para consulta.':'Rascunho salvo. Revise e publique quando estiver correto.','ok');
-    await loadMonths();
-  }catch(e){showStatus('adminStatus','Falha ao salvar: '+e.message+'\nConfira o registro no Supabase antes de repetir a operação.','err')}
-  finally{setBusy(btn,false)}
-}
-
-$('search').addEventListener('click',renderCalendar);
-$('showLogin').addEventListener('click',()=>$('login').classList.toggle('hidden'));
-$('loginBtn').addEventListener('click',async()=>{
-  const email=$('email').value.trim(),password=$('password').value;
-  if(!email||!password){showStatus('loginStatus','Informe o e-mail e a senha.','err');return}
-  setBusy($('loginBtn'),true,'Entrando…');
-  try{const {error}=await sb.auth.signInWithPassword({email,password});if(error)throw error;await checkAdmin()}
-  catch(e){showStatus('loginStatus','Não foi possível entrar: '+e.message,'err')}
-  finally{setBusy($('loginBtn'),false)}
-});
-$('logout').addEventListener('click',async()=>{await sb.auth.signOut();adminUser=null;$('admin').classList.add('hidden');$('login').classList.remove('hidden')});
-$('newMonth').addEventListener('change',async()=>{await buildEditors();await loadExistingIntoEditors()});
-$('scheduleFile').addEventListener('change',()=>{$('fileName').textContent=$('scheduleFile').files[0]?.name||'Nenhum arquivo selecionado.';$('imagePreview').classList.add('hidden');$('ocrText').value='';hideStatus('importStatus')});
-$('processFile').addEventListener('click',processSelectedFile);
-$('saveDraft').addEventListener('click',()=>saveSchedule(false));
-$('publish').addEventListener('click',()=>{if(confirm('Publicar esta escala para todos os colaboradores?'))saveSchedule(true)});
-(async()=>{
-  const now=new Date();$('newMonth').value=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
-  await Promise.all([loadEmployees(),loadMonths()]);
-  await checkAdmin();
-  if(adminUser){await buildEditors();await loadExistingIntoEditors()}
-})();
+function normalizeCode(v){const x=String(v??'').trim().toUpperCase().replace(/\s+/g,'');if(!x)return 'SEM REGISTRO';if(['F','FOLGA','OFF'].includes(x))return 'FOLGA';if(['F*','FOLGA*'].includes(x))return 'FOLGA*';if(x==='FT')return 'FT';if(x==='TD')return 'TD';if(['T*','TRABALHO*','TRAB*'].includes(x))return 'TRABALHO*';if(['T','TRAB','TRAB.','TRABALHO','1','X','P'].includes(x))return 'TRABALHO';return null}
+function classifyShift(entry){if(!entry)return '';const [h,m]=entry.split(':').map(Number),t=h*60+m;const starts=[350,830,1310];const dist=starts.map(x=>Math.min(Math.abs(t-x),1440-Math.abs(t-x)));const i=dist.indexOf(Math.min(...dist));return ['1º turno','2º turno','3º turno'][i]}
+function setBusy(b,v,label){b.disabled=v;if(v)b.dataset.oldText=b.textContent;b.textContent=v?label:(b.dataset.oldText||b.textContent)}
+async function loadMonths(){const {data,error}=await sb.from('monthly_schedules').select('id,year,month,status,note').eq('status','published').order('year',{ascending:false}).order('month',{ascending:false});if(error){showStatus('publicStatus','Não foi possível carregar escalas: '+error.message,'err');return}const sel=$('month');sel.replaceChildren(new Option('Selecione o mês',''));(data||[]).forEach(s=>sel.add(new Option(`${months[s.month-1]} de ${s.year}`,s.id)));showStatus('publicStatus',data?.length?'Escalas publicadas disponíveis para consulta.':'Ainda não há escalas publicadas.')}
+async function loadEmployees(){const {data,error}=await sb.from('employees').select('id,name,shift,active,entry_time,exit_time').eq('active',true).order('name');if(error){showStatus('publicStatus','Erro ao carregar funcionários: '+error.message,'err');return}employees=data||[];const sel=$('employee');sel.replaceChildren(new Option('Selecione o funcionário',''));employees.forEach(e=>sel.add(new Option(e.name,e.id)))}
+async function renderCalendar(){const sid=$('month').value,eid=$('employee').value;if(!sid||!eid){showStatus('publicStatus','Selecione o mês e o funcionário.','err');return}const [{data:s,error:se},{data:days,error:de}]=await Promise.all([sb.from('monthly_schedules').select('id,year,month,note').eq('id',sid).single(),sb.from('schedule_days').select('day,code,description').eq('schedule_id',sid).eq('employee_id',eid).order('day')]);if(se||de){showStatus('publicStatus','Não foi possível carregar: '+(se?.message||de?.message),'err');return}const emp=employees.find(e=>String(e.id)===String(eid));if(!emp)return;const result=$('result');result.replaceChildren();const head=document.createElement('div');head.className='headrow';const title=document.createElement('div');const h=document.createElement('h2');h.textContent=emp.name;const sub=document.createElement('div');sub.className='muted';sub.textContent=`${months[s.month-1]} de ${s.year} · ${emp.shift||classifyShift(emp.entry_time)||'Turno não informado'}`;title.append(h,sub);head.append(title);result.append(head);const legend=document.createElement('div');legend.className='legend';[['TRAB.','work'],['FT','work'],['FOLGA','off'],['TRAB.* / FOLGA*','special'],['TD · Tudo Diferente','td']].forEach(([t,c])=>{const x=document.createElement('span');x.className='pill '+c;x.textContent=t;legend.append(x)});result.append(legend);const cal=document.createElement('div');cal.className='calendar';const first=new Date(s.year,s.month-1,1).getDay(),count=monthDays(s.year,s.month);['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].forEach(d=>{const x=document.createElement('div');x.className='weekday';x.textContent=d;cal.append(x)});for(let i=0;i<first;i++)cal.append(document.createElement('div'));const map=new Map((days||[]).map(d=>[Number(d.day),d]));for(let d=1;d<=count;d++){const row=map.get(d),code=row?.code||'', [lab,cls]=labelFor(code),cell=document.createElement('div');cell.className='day '+cls;const n=document.createElement('div');n.className='num';n.textContent=d;const st=document.createElement('div');st.className='label';st.textContent=lab;cell.append(n,st);if(code==='TD'&&row.description){const desc=document.createElement('small');desc.textContent=row.description;desc.style.marginTop='4px';cell.append(desc)}cal.append(cell)}result.append(cal);if(s.note){const n=document.createElement('div');n.className='note';n.textContent=s.note;result.append(n)}result.classList.remove('hidden');showStatus('publicStatus','Escala carregada.','ok')}
+async function checkAdmin(){const {data:{user},error}=await sb.auth.getUser();if(error||!user){$('admin').classList.add('hidden');return}const {data}=await sb.from('admin_users').select('user_id').eq('user_id',user.id).maybeSingle();if(!data){await sb.auth.signOut();showStatus('loginStatus','Esta conta não possui permissão administrativa.','err');return}adminUser=user;$('admin').classList.remove('hidden');$('login').classList.add('hidden');await buildEditors();await loadEmployeeManagement()}
+async function buildEditors(){const {data,error}=await sb.from('employees').select('id,name,shift,active,entry_time,exit_time').eq('active',true).order('name');if(error){showStatus('adminStatus','Erro ao carregar funcionários: '+error.message,'err');return}employees=data||[];const root=$('employeeEditors');root.replaceChildren();const p=selectedMonthParts();$('daysHint').textContent=p?`${p.days} dias no mês`:'Selecione o mês.';employees.forEach(e=>{const box=document.createElement('div');box.className='employee-box';const h=document.createElement('h3');h.textContent=e.name+' · '+(e.shift||classifyShift(e.entry_time)||'Turno não identificado');const lab=document.createElement('label');lab.textContent='Códigos dos dias, na ordem do mês (separados por vírgula)';const ta=document.createElement('textarea');ta.dataset.employee=e.id;ta.placeholder='TRABALHO, FOLGA, FT, TD...';const help=document.createElement('div');help.className='help';help.textContent='Use um código por dia. Para TD, informe uma descrição no campo abaixo.';const dl=document.createElement('label');dl.textContent='Descrições de TD (dia: descrição; dia: descrição)';const td=document.createElement('textarea');td.dataset.tdEmployee=e.id;td.placeholder='Ex.: 12: Alteração excepcional de horário';box.append(h,lab,ta,help,dl,td);root.append(box)})}
+async function loadExistingIntoEditors(){const p=selectedMonthParts();if(!p)return;const {data:s,error}=await sb.from('monthly_schedules').select('id,note,status').eq('year',p.year).eq('month',p.month).maybeSingle();if(error){showStatus('adminStatus','Erro ao consultar escala: '+error.message,'err');return}if(!s){showStatus('adminStatus','Não existe escala salva para este mês.');return}const {data:rows,error:de}=await sb.from('schedule_days').select('employee_id,day,code,description').eq('schedule_id',s.id);if(de){showStatus('adminStatus',de.message,'err');return}$('note').value=s.note||'';document.querySelectorAll('[data-employee]').forEach(ta=>{const list=(rows||[]).filter(r=>String(r.employee_id)===String(ta.dataset.employee));const map=new Map(list.map(r=>[Number(r.day),r.code]));ta.value=Array.from({length:p.days},(_,i)=>map.get(i+1)||'SEM REGISTRO').join(', ');const td=document.querySelector(`[data-td-employee="${CSS.escape(ta.dataset.employee)}"]`);if(td)td.value=list.filter(r=>r.code==='TD'&&r.description).map(r=>`${r.day}: ${r.description}`).join('; ')});showStatus('adminStatus',`Escala existente carregada (${s.status}). Confira antes de salvar.`,'ok')}
+function fillEmployee(name,codes){const emp=employees.find(e=>normalizeName(e.name)===normalizeName(name));if(!emp)return false;const ta=document.querySelector(`[data-employee="${CSS.escape(String(emp.id))}"]`);if(!ta)return false;ta.value=codes.join(', ');return true}
+async function importSpreadsheet(file){const buf=await file.arrayBuffer(),wb=XLSX.read(buf,{type:'array'}),ws=wb.Sheets[wb.SheetNames[0]],rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:''}),count=selectedMonthParts().days;let loaded=0;const issues=[];for(const row of rows){const name=String(row[0]||'').trim();if(!name)continue;const emp=employees.find(e=>normalizeName(e.name)===normalizeName(name));if(!emp)continue;const vals=row.slice(1,count+1);if(vals.length!==count){issues.push(`${name}: quantidade de dias incorreta.`);continue}const codes=vals.map(normalizeCode);if(codes.some(x=>!x)){issues.push(`${name}: código não reconhecido.`);continue}if(fillEmployee(name,codes))loaded++}return {loaded,issues}}
+async function importImage(file){const r=await Tesseract.recognize(file,'por+eng',{logger:m=>{if(m.status==='recognizing text')$('importStatus').textContent=`Reconhecendo texto: ${Math.round((m.progress||0)*100)}%`}});$('ocrText').value=r.data.text||'';$('imagePreview').classList.remove('hidden');return {loaded:0,issues:['A foto foi convertida em texto para conferência. O reconhecimento automático das células não foi aplicado para evitar atribuir folgas ou trabalhos à pessoa errada. Confira o texto e preencha os códigos manualmente ou use uma planilha.'] ,raw:r.data.text||''}}
+async function processSelectedFile(){const file=$('scheduleFile').files[0];if(!file){showStatus('importStatus','Selecione um arquivo.','err');return}if(!selectedMonthParts()){showStatus('importStatus','Selecione o mês.','err');return}setBusy($('processFile'),true,'Processando…');try{const r=/\.(xlsx|xls|csv)$/i.test(file.name)?await importSpreadsheet(file):file.type.startsWith('image/')?await importImage(file):null;if(!r)throw Error('Formato não suportado.');showStatus('importStatus',`Leitura concluída: ${r.loaded} funcionário(s) preenchido(s).\n${r.issues.join('\n')}`,r.loaded?'ok':'warn')}catch(e){showStatus('importStatus','Erro: '+e.message,'err')}finally{setBusy($('processFile'),false)}}
+async function saveSchedule(publish){const p=selectedMonthParts();if(!p){showStatus('adminStatus','Escolha o mês.','err');return}const parsed=[];for(const ta of document.querySelectorAll('[data-employee]')){const arr=ta.value.split(',').map(x=>normalizeCode(x));if(arr.length!==p.days||arr.some(x=>!x||!allowedCodes.includes(x))){showStatus('adminStatus',`Confira os ${p.days} códigos de cada funcionário. Códigos: TRABALHO, TRABALHO*, FOLGA, FOLGA*, FT, TD, SEM REGISTRO.`,'err');return}const td=document.querySelector(`[data-td-employee="${CSS.escape(ta.dataset.employee)}"]`);const descriptions={};if(td&&td.value.trim())td.value.split(';').forEach(item=>{const m=item.trim().match(/^(\d{1,2})\s*:\s*(.+)$/);if(m)descriptions[Number(m[1])]=m[2].trim()});for(let i=0;i<arr.length;i++)if(arr[i]==='TD'&&!descriptions[i+1]){showStatus('adminStatus',`Informe a descrição do TD do dia ${i+1}.`,'err');return}parsed.push({employee_id:ta.dataset.employee,days:arr,descriptions})}const {data:s,error}=await sb.from('monthly_schedules').upsert({year:p.year,month:p.month,status:'draft',note:$('note').value.trim()},{onConflict:'year,month'}).select('id').single();if(error){showStatus('adminStatus','Erro ao salvar escala: '+error.message,'err');return}const del=await sb.from('schedule_days').delete().eq('schedule_id',s.id);if(del.error){showStatus('adminStatus',del.error.message,'err');return}const rows=[];parsed.forEach(x=>x.days.forEach((code,i)=>{if(code!=='SEM REGISTRO')rows.push({schedule_id:s.id,employee_id:x.employee_id,day:i+1,code,description:code==='TD'?(x.descriptions[i+1]||''):null})}));if(rows.length){const ins=await sb.from('schedule_days').insert(rows);if(ins.error){showStatus('adminStatus','Erro ao gravar dias: '+ins.error.message,'err');return}}if(publish){const pub=await sb.from('monthly_schedules').update({status:'published'}).eq('id',s.id);if(pub.error){showStatus('adminStatus',pub.error.message,'err');return}}showStatus('adminStatus',publish?'Escala publicada.':'Rascunho salvo.','ok');await loadMonths();await loadDailyPanel()}
+async function loadEmployeeManagement(){const {data,error}=await sb.from('employees').select('id,name,shift,active,entry_time,exit_time').order('active',{ascending:false}).order('name');if(error){showStatus('adminStatus','Erro ao listar funcionários: '+error.message,'err');return}const root=$('employeeManagementList');root.replaceChildren();(data||[]).forEach(e=>{const row=document.createElement('div');row.className='employee-management-item';const info=document.createElement('div');info.textContent=e.name;const small=document.createElement('small');small.textContent=`${e.active?'Ativo':'Inativo'} · ${e.entry_time||'--:--'} às ${e.exit_time||'--:--'} · ${e.shift||'Turno não identificado'}`;info.append(small);const actions=document.createElement('div');actions.className='actions';const edit=document.createElement('button');edit.className='alt';edit.textContent='Editar';edit.onclick=()=>editEmployee(e);const toggle=document.createElement('button');toggle.className=e.active?'red':'alt';toggle.textContent=e.active?'Desativar':'Reativar';toggle.onclick=()=>toggleEmployee(e);actions.append(edit,toggle);row.append(info,actions);root.append(row)})}
+function editEmployee(e){editingEmployeeId=e.id;$('empId').value=e.id;$('empName').value=e.name;$('empEntry').value=e.entry_time||'';$('empExit').value=e.exit_time||'';$('empShiftPreview').value=e.shift||classifyShift(e.entry_time)||'';$('saveEmployee').textContent='Salvar alterações'}
+function clearEmployeeForm(){editingEmployeeId=null;$('empId').value='';$('empName').value='';$('empEntry').value='';$('empExit').value='';$('empShiftPreview').value='';$('saveEmployee').textContent='Adicionar funcionário'}
+async function saveEmployee(){const name=$('empName').value.trim(),entry=$('empEntry').value,exit=$('empExit').value;if(!name||!entry||!exit){showStatus('adminStatus','Informe nome, entrada e saída.','err');return}const payload={name,entry_time:entry,exit_time:exit,shift:classifyShift(entry),active:true};let q=editingEmployeeId?sb.from('employees').update(payload).eq('id',editingEmployeeId):sb.from('employees').insert(payload);const {error}=await q;if(error){showStatus('adminStatus','Não foi possível salvar funcionário: '+error.message,'err');return}clearEmployeeForm();await loadEmployees();await buildEditors();await loadEmployeeManagement();showStatus('adminStatus','Funcionário salvo.','ok')}
+async function toggleEmployee(e){const {error}=await sb.from('employees').update({active:!e.active}).eq('id',e.id);if(error){showStatus('adminStatus','Não foi possível alterar situação: '+error.message,'err');return}await loadEmployees();await buildEditors();await loadEmployeeManagement();showStatus('adminStatus',e.active?'Funcionário desativado. O histórico foi preservado.':'Funcionário reativado.','ok')}
+function localDateParts(){const d=new Date();return {year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate(),label:d.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'})}}
+async function loadDailyPanel(){const now=localDateParts();$('todayLabel').textContent=now.label;const cards=[['1º turno',[]],['2º turno',[]],['3º turno',[]],['Folgas',[]]];const {data:s,error}=await sb.from('monthly_schedules').select('id,year,month').eq('year',now.year).eq('month',now.month).eq('status','published').maybeSingle();if(error){showStatus('dailyStatus','Erro ao consultar escala publicada: '+error.message,'err');return}if(!s){$('dailyCards').innerHTML=cards.map(([t])=>`<div class="daily-card"><h3>${t}</h3><div class="empty">Sem escala publicada para este mês.</div></div>`).join('');$('tdPanel').classList.add('hidden');showStatus('dailyStatus','Não há escala publicada para o mês atual.');return}const [{data:emps,error:ee},{data:days,error:de}]=await Promise.all([sb.from('employees').select('id,name,shift,entry_time,active').eq('active',true).order('name'),sb.from('schedule_days').select('employee_id,day,code,description').eq('schedule_id',s.id).eq('day',now.day)]);if(ee||de){showStatus('dailyStatus','Erro ao carregar painel: '+(ee?.message||de?.message),'err');return}const byId=new Map((emps||[]).map(e=>[String(e.id),e])),td=[];for(const d of days||[]){const e=byId.get(String(d.employee_id));if(!e)continue;const code=d.code;if(code==='TD'){td.push({name:e.name,description:d.description||'Descrição não informada.'});continue}if(code==='FOLGA'||code==='FOLGA*'){cards[3][1].push(e.name+(code==='FOLGA*'?' · FOLGA*':''));continue}if(['TRABALHO','TRABALHO*','FT'].includes(code)){const shift=e.shift||classifyShift(e.entry_time);const idx=shift?.startsWith('1')?0:shift?.startsWith('2')?1:shift?.startsWith('3')?2:-1;if(idx>=0)cards[idx][1].push(e.name+(code==='FT'?' · FT':code==='TRABALHO*'?' · TRAB.*':''));}}$('dailyCards').innerHTML=cards.map(([t,list])=>`<div class="daily-card"><h3>${t}</h3>${list.length?'<ul>'+list.map(n=>`<li>${escapeHtml(n)}</li>`).join('')+'</ul>':'<div class="empty">Nenhum registro.</div>'}</div>`).join('');if(td.length){$('tdList').innerHTML=td.map(x=>`<div class="td-item"><b>${escapeHtml(x.name)}</b><br>${escapeHtml(x.description)}</div>`).join('');$('tdPanel').classList.remove('hidden')}else $('tdPanel').classList.add('hidden');showStatus('dailyStatus','Painel atualizado com a escala publicada de hoje.','ok')}
+function escapeHtml(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+$('search').addEventListener('click',renderCalendar);$('showLogin').addEventListener('click',()=>$('login').classList.toggle('hidden'));$('loginBtn').addEventListener('click',async()=>{const email=$('email').value.trim(),password=$('password').value;if(!email||!password){showStatus('loginStatus','Informe e-mail e senha.','err');return}setBusy($('loginBtn'),true,'Entrando…');try{const {error}=await sb.auth.signInWithPassword({email,password});if(error)throw error;await checkAdmin()}catch(e){showStatus('loginStatus','Não foi possível entrar: '+e.message,'err')}finally{setBusy($('loginBtn'),false)}});$('logout').addEventListener('click',async()=>{await sb.auth.signOut();adminUser=null;$('admin').classList.add('hidden');$('login').classList.remove('hidden')});$('newMonth').addEventListener('change',async()=>{await buildEditors();await loadExistingIntoEditors()});$('scheduleFile').addEventListener('change',()=>{$('fileName').textContent=$('scheduleFile').files[0]?.name||'Nenhum arquivo selecionado.';hideStatus('importStatus')});$('processFile').addEventListener('click',processSelectedFile);$('saveDraft').addEventListener('click',()=>saveSchedule(false));$('publish').addEventListener('click',()=>{if(confirm('Publicar esta escala para todos os colaboradores?'))saveSchedule(true)});$('saveEmployee').addEventListener('click',saveEmployee);$('cancelEmployeeEdit').addEventListener('click',clearEmployeeForm);$('empEntry').addEventListener('input',()=>$('empShiftPreview').value=classifyShift($('empEntry').value));$('refreshDaily').addEventListener('click',loadDailyPanel);
+(async()=>{const now=new Date();$('newMonth').value=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;await Promise.all([loadEmployees(),loadMonths(),loadDailyPanel()]);await checkAdmin();if(adminUser){await buildEditors();await loadExistingIntoEditors()}})();
 </script>
 </body>
 </html>
