@@ -111,7 +111,7 @@ function classifyShift(value, exit){
     entrada=String(value||'').slice(0,5);
     saida=String(exit||'').slice(0,5);
   }else{
-    const matches=String(value||'').match(/(\\d{1,2}:\\d{2})/g)||[];
+    const matches=String(value||'').match(/(\d{1,2}:\d{2})/g)||[];
     entrada=matches[0]||'';
     saida=matches[1]||'';
   }
@@ -121,7 +121,7 @@ function classifyShift(value, exit){
   return 'Turno não identificado';
 }
 function getShiftRange(value){
-  const matches=String(value||'').match(/(\\d{1,2}:\\d{2})/g)||[];
+  const matches=String(value||'').match(/(\d{1,2}:\d{2})/g)||[];
   return matches.length>=2?`${matches[0]} às ${matches[1]}`:'';
 }
 function updateShiftPreview(){
@@ -280,15 +280,54 @@ function clearEmployeeForm(){
   $('empShiftPreview').value='';$('saveEmployee').textContent='Adicionar funcionário';
 }
 async function saveEmployee(){
-  const name=$('empName').value.trim(),entry=$('empEntry').value,exit=$('empExit').value;
-  if(!name||!entry||!exit){showStatus('adminStatus','Informe nome, entrada e saída.','err');return}
+  const button=$('saveEmployee');
+  const name=$('empName').value.trim();
+  const entry=$('empEntry').value;
+  const exit=$('empExit').value;
+
+  if(!name||!entry||!exit){
+    showStatus('adminStatus','Informe nome, horário de entrada e horário de saída.','err');
+    return;
+  }
+
   const shift=classifyShift(entry,exit);
-  if(shift==='Turno não identificado'){showStatus('adminStatus','Os horários informados não correspondem aos turnos cadastrados. Confira entrada e saída.','err');return}
+  if(shift==='Turno não identificado'){
+    showStatus('adminStatus','Horários não reconhecidos. Use 05:50–13:50, 13:50–21:50 ou 21:50–05:50.','err');
+    return;
+  }
+
   const payload={name,shift:`${entry} às ${exit}`,active:true};
-  const q=editingEmployeeId?sb.from('employees').update(payload).eq('id',editingEmployeeId):sb.from('employees').insert(payload);
-  const {error}=await q;
-  if(error){showStatus('adminStatus','Não foi possível salvar funcionário: '+error.message,'err');return}
-  clearEmployeeForm();await loadEmployees();await buildEditors();await loadEmployeeManagement();showStatus('adminStatus','Funcionário salvo.','ok');
+  setBusy(button,true,'Salvando…');
+  try{
+    let response;
+    if(editingEmployeeId){
+      response=await sb.from('employees')
+        .update(payload)
+        .eq('id',editingEmployeeId)
+        .select('id,name,shift,active')
+        .maybeSingle();
+    }else{
+      response=await sb.from('employees')
+        .insert(payload)
+        .select('id,name,shift,active')
+        .single();
+    }
+
+    if(response.error) throw response.error;
+    if(!response.data){
+      throw new Error('Nenhum funcionário foi atualizado. Verifique se sua conta tem permissão para editar funcionários no Supabase.');
+    }
+
+    const saved=response.data;
+    clearEmployeeForm();
+    await Promise.all([loadEmployees(),buildEditors(),loadEmployeeManagement()]);
+    showStatus('adminStatus',`Alterações salvas: ${saved.name} — ${saved.shift}.`,'ok');
+  }catch(error){
+    showStatus('adminStatus','Falha ao salvar funcionário: '+(error?.message||String(error)),'err');
+  }finally{
+    setBusy(button,false);
+    button.textContent=editingEmployeeId?'Salvar alterações':'Adicionar funcionário';
+  }
 }
 async function deleteEmployee(e){
   const confirmed=confirm(`Excluir o cadastro de ${e.name}?\\n\\nO sistema verificará primeiro se esse funcionário aparece em alguma escala. Registros históricos não serão apagados.`);
