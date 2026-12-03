@@ -102,20 +102,34 @@ function normalizeName(v){return String(v||'').normalize('NFD').replace(/[\u0300
 function normalizeCode(v){const x=String(v??'').trim().toUpperCase().replace(/\s+/g,'');if(!x)return 'SEM REGISTRO';if(['F','FOLGA','OFF'].includes(x))return 'FOLGA';if(['F*','FOLGA*'].includes(x))return 'FOLGA*';if(x==='FT')return 'FT';if(x==='TD')return 'TD';if(['T*','TRABALHO*','TRAB*'].includes(x))return 'TRABALHO*';if(['T','TRAB','TRAB.','TRABALHO','1','X','P'].includes(x))return 'TRABALHO';return null}
 
 /* A classificação usa entrada E saída. O campo antigo "shift" não determina mais o turno. */
-function classifyShift(entry,exit){
-  const entrada=String(entry||'').slice(0,5);
-  const saida=String(exit||'').slice(0,5);
+function classifyShift(value, exit){
+  // The existing Supabase schema stores the full range in employees.shift,
+  // for example: "05:50 às 13:50". Also accept two separate time inputs.
+  let entrada='';
+  let saida='';
+  if(exit){
+    entrada=String(value||'').slice(0,5);
+    saida=String(exit||'').slice(0,5);
+  }else{
+    const matches=String(value||'').match(/(\\d{1,2}:\\d{2})/g)||[];
+    entrada=matches[0]||'';
+    saida=matches[1]||'';
+  }
   if(entrada==='05:50'&&saida==='13:50')return '1º turno';
   if(entrada==='13:50'&&saida==='21:50')return '2º turno';
   if(entrada==='21:50'&&saida==='05:50')return '3º turno';
   return 'Turno não identificado';
+}
+function getShiftRange(value){
+  const matches=String(value||'').match(/(\\d{1,2}:\\d{2})/g)||[];
+  return matches.length>=2?`${matches[0]} às ${matches[1]}`:'';
 }
 function updateShiftPreview(){
   $('empShiftPreview').value=classifyShift($('empEntry').value,$('empExit').value);
 }
 function setBusy(b,v,label){b.disabled=v;if(v)b.dataset.oldText=b.textContent;b.textContent=v?label:(b.dataset.oldText||b.textContent)}
 async function loadMonths(){const {data,error}=await sb.from('monthly_schedules').select('id,year,month,status,note').eq('status','published').order('year',{ascending:false}).order('month',{ascending:false});if(error){showStatus('publicStatus','Não foi possível carregar escalas: '+error.message,'err');return}const sel=$('month');sel.replaceChildren(new Option('Selecione o mês',''));(data||[]).forEach(s=>sel.add(new Option(`${months[s.month-1]} de ${s.year}`,s.id)));showStatus('publicStatus',data?.length?'Escalas publicadas disponíveis para consulta.':'Ainda não há escalas publicadas.')}
-async function loadEmployees(){const {data,error}=await sb.from('employees').select('id,name,shift,active,entry_time,exit_time').eq('active',true).order('name');if(error){showStatus('publicStatus','Erro ao carregar funcionários: '+error.message,'err');return}employees=data||[];const sel=$('employee');sel.replaceChildren(new Option('Selecione o funcionário',''));employees.forEach(e=>sel.add(new Option(e.name,e.id)))}
+async function loadEmployees(){const {data,error}=await sb.from('employees').select('id,name,shift,active').eq('active',true).order('name');if(error){showStatus('publicStatus','Erro ao carregar funcionários: '+error.message,'err');return}employees=data||[];const sel=$('employee');sel.replaceChildren(new Option('Selecione o funcionário',''));employees.forEach(e=>sel.add(new Option(e.name,e.id)))}
 async function renderCalendar(){
   const sid=$('month').value,eid=$('employee').value;
   if(!sid||!eid){showStatus('publicStatus','Selecione o mês e o funcionário.','err');return}
@@ -129,7 +143,7 @@ async function renderCalendar(){
   const head=document.createElement('div');head.className='headrow';const title=document.createElement('div');
   const h=document.createElement('h2');h.textContent=emp.name;
   const sub=document.createElement('div');sub.className='muted';
-  sub.textContent=`${months[s.month-1]} de ${s.year} · ${classifyShift(emp.entry_time,emp.exit_time)}`;
+  sub.textContent=`${months[s.month-1]} de ${s.year} · ${classifyShift(emp.shift)}`;
   title.append(h,sub);head.append(title);result.append(head);
   const legend=document.createElement('div');legend.className='legend';
   [['TRAB.','work'],['FT','work'],['FOLGA','off'],['TRAB.* / FOLGA*','special'],['TD · Tudo Diferente','td']].forEach(([t,c])=>{const x=document.createElement('span');x.className='pill '+c;x.textContent=t;legend.append(x)});
@@ -157,13 +171,13 @@ async function checkAdmin(){
   await buildEditors();await loadEmployeeManagement();
 }
 async function buildEditors(){
-  const {data,error}=await sb.from('employees').select('id,name,shift,active,entry_time,exit_time').eq('active',true).order('name');
+  const {data,error}=await sb.from('employees').select('id,name,shift,active').eq('active',true).order('name');
   if(error){showStatus('adminStatus','Erro ao carregar funcionários: '+error.message,'err');return}
   employees=data||[];const root=$('employeeEditors');root.replaceChildren();const p=selectedMonthParts();
   $('daysHint').textContent=p?`${p.days} dias no mês`:'Selecione o mês.';
   employees.forEach(e=>{
     const box=document.createElement('div');box.className='employee-box';
-    const h=document.createElement('h3');h.textContent=e.name+' · '+classifyShift(e.entry_time,e.exit_time);
+    const h=document.createElement('h3');h.textContent=e.name+' · '+classifyShift(e.shift);
     const lab=document.createElement('label');lab.textContent='Códigos dos dias, na ordem do mês (separados por vírgula)';
     const ta=document.createElement('textarea');ta.dataset.employee=e.id;ta.placeholder='TRABALHO, FOLGA, FT, TD...';
     const help=document.createElement('div');help.className='help';help.textContent='Use um código por dia. Para TD, informe uma descrição no campo abaixo.';
@@ -243,13 +257,13 @@ async function saveSchedule(publish){
   showStatus('adminStatus',publish?'Escala publicada.':'Rascunho salvo.','ok');await loadMonths();await loadDailyPanel();
 }
 async function loadEmployeeManagement(){
-  const {data,error}=await sb.from('employees').select('id,name,shift,active,entry_time,exit_time').order('active',{ascending:false}).order('name');
+  const {data,error}=await sb.from('employees').select('id,name,shift,active').order('active',{ascending:false}).order('name');
   if(error){showStatus('adminStatus','Erro ao listar funcionários: '+error.message,'err');return}
   const root=$('employeeManagementList');root.replaceChildren();
   (data||[]).forEach(e=>{
     const row=document.createElement('div');row.className='employee-management-item';
     const info=document.createElement('div');info.textContent=e.name;
-    const small=document.createElement('small');small.textContent=`${e.active?'Ativo':'Inativo'} · ${e.entry_time||'--:--'} às ${e.exit_time||'--:--'} · ${classifyShift(e.entry_time,e.exit_time)}`;info.append(small);
+    const small=document.createElement('small');small.textContent=`${e.active?'Ativo':'Inativo'} · ${e.entry_time||'--:--'} às ${e.exit_time||'--:--'} · ${classifyShift(e.shift)}`;info.append(small);
     const actions=document.createElement('div');actions.className='actions';
     const edit=document.createElement('button');edit.className='alt';edit.textContent='Editar';edit.onclick=()=>editEmployee(e);
     const del=document.createElement('button');del.className='red';del.textContent='Excluir';del.onclick=()=>deleteEmployee(e);
@@ -258,7 +272,7 @@ async function loadEmployeeManagement(){
 }
 function editEmployee(e){
   editingEmployeeId=e.id;$('empId').value=e.id;$('empName').value=e.name;
-  $('empEntry').value=e.entry_time||'';$('empExit').value=e.exit_time||'';updateShiftPreview();
+  const range=getShiftRange(e.shift).split(' às ');$('empEntry').value=range[0]||'';$('empExit').value=range[1]||'';updateShiftPreview();
   $('saveEmployee').textContent='Salvar alterações';
 }
 function clearEmployeeForm(){
@@ -270,7 +284,7 @@ async function saveEmployee(){
   if(!name||!entry||!exit){showStatus('adminStatus','Informe nome, entrada e saída.','err');return}
   const shift=classifyShift(entry,exit);
   if(shift==='Turno não identificado'){showStatus('adminStatus','Os horários informados não correspondem aos turnos cadastrados. Confira entrada e saída.','err');return}
-  const payload={name,entry_time:entry,exit_time:exit,shift,active:true};
+  const payload={name,shift:`${entry} às ${exit}`,active:true};
   const q=editingEmployeeId?sb.from('employees').update(payload).eq('id',editingEmployeeId):sb.from('employees').insert(payload);
   const {error}=await q;
   if(error){showStatus('adminStatus','Não foi possível salvar funcionário: '+error.message,'err');return}
@@ -318,7 +332,7 @@ async function loadDailyPanel(){
     $('tdPanel').classList.add('hidden');showStatus('dailyStatus','Não há escala publicada para o mês atual.');return;
   }
   const [{data:emps,error:ee},{data:days,error:de}]=await Promise.all([
-    sb.from('employees').select('id,name,entry_time,exit_time,active').eq('active',true).order('name'),
+    sb.from('employees').select('id,name,shift,active').eq('active',true).order('name'),
     sb.from('schedule_days').select('employee_id,day,code,description').eq('schedule_id',s.id).eq('day',now.day)
   ]);
   if(ee||de){showStatus('dailyStatus','Erro ao carregar painel: '+(ee?.message||de?.message),'err');return}
@@ -329,7 +343,7 @@ async function loadDailyPanel(){
     if(code==='TD'){td.push({name:e.name,description:d.description||'Descrição não informada.'});continue}
     if(code==='FOLGA'||code==='FOLGA*'){cards[3][1].push(e.name+(code==='FOLGA*'?' · FOLGA*':''));continue}
     if(['TRABALHO','TRABALHO*','FT'].includes(code)){
-      const shift=classifyShift(e.entry_time,e.exit_time);
+      const shift=classifyShift(e.shift);
       const idx=shift==='1º turno'?0:shift==='2º turno'?1:shift==='3º turno'?2:-1;
       if(idx>=0)cards[idx][1].push(e.name+(code==='FT'?' · FT':code==='TRABALHO*'?' · TRAB.*':''));
     }
